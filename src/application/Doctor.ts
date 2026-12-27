@@ -150,6 +150,7 @@ export interface DoctorHost {
   manualHopperPaths(): Promise<readonly string[]>;
   providerInspections?(
     clients: readonly string[],
+    providers?: readonly string[],
   ): Promise<readonly DoctorProviderInspection[]>;
   forProviderDiagnostics?(clients: readonly string[]): Promise<{
     readonly host: DoctorProviderProbeHost;
@@ -168,7 +169,9 @@ export interface DoctorHost {
     observeProbeSetting?: (client: string, name: string, value: string) => void,
   ): Promise<readonly ClientRegistrationStatus[]>;
   ilspyCmdVersion?(path: string): Promise<string | undefined>;
-  desktopBuildFacts?(clientIds: readonly string[]): Promise<DesktopBuildFacts>;
+  desktopBuildFacts?(
+    clientIds: readonly string[] | undefined,
+  ): Promise<DesktopBuildFacts>;
 }
 
 export type DoctorProviderProbeHost = Pick<
@@ -264,9 +267,25 @@ export const runDoctorOwned = async (
   host: DoctorHost,
   requestedScope?: DoctorScope,
 ): Promise<DoctorReport> => {
-  let report: DoctorReport;
+  const { report, cleanup } = await withOwnedDoctorHost(host, () =>
+    inspectDoctor(target, host, requestedScope),
+  );
+  if (cleanup === undefined && report.healthy && host.signal?.aborted)
+    throw cancelledBy("doctor", host.signal, {
+      diagnostics: { doctor_report: jsonValueSchema.parse(report) },
+    });
+  return cleanup === undefined
+    ? report
+    : doctorReportWithCleanup(report, cleanup);
+};
+
+export const withOwnedDoctorHost = async <T>(
+  host: DoctorHost,
+  collect: () => Promise<T>,
+) => {
+  let report: T;
   try {
-    report = await inspectDoctor(target, host, requestedScope);
+    report = await collect();
   } catch (cause: unknown) {
     const cleanup = await closeDoctorHost(host);
     if (cleanup !== undefined && cause instanceof AnalysisError) {
@@ -289,14 +308,7 @@ export const runDoctorOwned = async (
       );
     throw cause;
   }
-  const cleanup = await closeDoctorHost(host);
-  if (cleanup === undefined && report.healthy && host.signal?.aborted)
-    throw cancelledBy("doctor", host.signal, {
-      diagnostics: { doctor_report: jsonValueSchema.parse(report) },
-    });
-  return cleanup === undefined
-    ? report
-    : doctorReportWithCleanup(report, cleanup);
+  return { report, cleanup: await closeDoctorHost(host) };
 };
 
 const inspectDoctor = async (
@@ -394,7 +406,14 @@ const collectDoctorFacts = async (
         identity.value.registrations,
         selections,
       ),
-      ...(await selectedDesktopBuildChecks(host, scope, identity.value.skill)),
+      ...(await selectedDesktopBuildChecks(
+        host,
+        {
+          providers: scope.providers,
+          clients: scope.clients.length === 0 ? undefined : scope.clients,
+        },
+        identity.value.skill,
+      )),
     ],
     identity: identity.value,
     skillIdentity: identity.skillIdentity,
@@ -760,7 +779,7 @@ const skillIdentityAligned = (
   identity.toolCount === expectedToolCount &&
   identity.canonical;
 
-const skillIdentityState = (
+export const skillIdentityState = (
   identity: InstalledSkillIdentity | undefined,
   expectedToolCount: number,
 ): DoctorSkillState => {
@@ -933,8 +952,8 @@ export interface SystemDoctorHostOptions {
   readonly providerInspections?: (
     resourceScope: RetainedResourceScope,
     signal: AbortSignal,
-    clients: readonly string[],
     configuration: DoctorProviderConfiguration,
+    providers?: readonly string[],
   ) => Promise<readonly DoctorProviderInspection[]>;
   readonly resolveProviderRequestBudget?: RetainedProviderRequestBudgetResolver;
   readonly linuxDemoRuntimeCheck?: (
@@ -1071,14 +1090,14 @@ export const systemDoctorHost = (
       clients,
     ) ?? Promise.resolve(terminalConfiguration);
   const inspectProviders = (
-    clients: readonly string[],
     configuration: DoctorProviderConfiguration,
+    providers?: readonly string[],
   ) =>
     options.providerInspections!(
       resourceScope,
       inspectionSignal,
-      clients,
       configuration,
+      providers,
     );
 
   const providerProbeHost = (
@@ -1229,9 +1248,9 @@ export const systemDoctorHost = (
     ...(options.providerInspections === undefined
       ? {}
       : {
-          providerInspections: (clients) =>
+          providerInspections: (clients, providers) =>
             resources.track(async () =>
-              inspectProviders(clients, await selectConfiguration(clients)),
+              inspectProviders(await selectConfiguration(clients), providers),
             ),
         }),
     ...(options.selectProviderConfiguration === undefined
@@ -1249,9 +1268,9 @@ export const systemDoctorHost = (
                   ...(options.providerInspections === undefined
                     ? {}
                     : {
-                        providerInspections: () =>
+                        providerInspections: (_clients, providers) =>
                           resources.track(() =>
-                            inspectProviders(clients, configuration),
+                            inspectProviders(configuration, providers),
                           ),
                       }),
                 },
@@ -1363,8 +1382,11 @@ export const systemDoctorHost = (
               signal: inspectionSignal,
               resources: child,
               run: hostExecFileOutput,
-              clientIds,
-              registrations: host.clientRegistrations!,
+              clientIds: clientIds ?? [],
+              registrations:
+                clientIds?.length === 0
+                  ? async () => []
+                  : host.clientRegistrations!,
             }),
           ),
       };
