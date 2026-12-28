@@ -195,6 +195,20 @@ export const runCliCommand = async (
                 ...(recordStream ? { records: output.beginRecords() } : {}),
                 structuredOutput,
                 stdoutIsTerminal,
+                preview: async (value) => {
+                  const shown = await output.write(value, {
+                    command: entry.name,
+                    duration: timing.duration(),
+                  });
+                  return (
+                    shown &&
+                    !output.failed &&
+                    output.error === undefined &&
+                    controls.filterOutput === undefined &&
+                    !controls.tokenCount &&
+                    !controls.tokenWindow
+                  );
+                },
               }),
           );
           commandSignalStatus = commandCancellationStatus(rawValue);
