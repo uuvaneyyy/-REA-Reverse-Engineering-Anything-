@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Breaking** `sample_windows_process` accepts `producer_limits.output_bytes` to override its cumulative 64 MiB output budget per call up to 256 MiB; budget refusals now report `adjustable_budget` with `details.limit` for `producer_limits.output_bytes` instead of `fixed_ceiling` allowance metadata, and report the observed lower bound in `details.reported_limits`. [#14237](https://github.com/morluto/rea/issues/14237).
+
 - Preserve cancellation and completed systemd journal header pages when the reader fails to close. Keep cleanup available for retry. [#1065](https://github.com/morluto/rea/issues/1065).
 
 - Honor cancellation while `inspect_keyed_archive` closes its bundle reader. Keep the decoded archive in the cancellation details and preserve pending cleanup if the close fails. [#1065](https://github.com/morluto/rea/issues/1065).
