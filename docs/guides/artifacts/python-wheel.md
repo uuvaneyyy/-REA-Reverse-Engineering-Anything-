@@ -123,6 +123,10 @@ digits as a number and the suffix as case-sensitive text, following the
 For example, `007a` matches `7a` but differs from `7A`. The original values
 remain in `filename.build` and `wheel.build`.
 
+A repair tool such as delocate adds its own `Generator` line to the one from
+the build tool. In that case `wheel.generator` is `null` and
+`wheel.generators` lists every value in file order.
+
 `entry_points` lists each `name = value` line of `entry_points.txt` with its
 `[group]`. Values are the declared object references as text; nothing is
 resolved or imported.

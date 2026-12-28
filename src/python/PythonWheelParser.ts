@@ -485,6 +485,7 @@ export const parsePythonWheel = async (
       const single = (name: string) =>
         pythonWheelHeaderValue(fields, name, repeated);
       const purelib = single("root-is-purelib")?.toLowerCase();
+      const generators = pythonWheelHeaderValues(fields, "generator");
       wheel = {
         source: { path: wheelText.path, bytes: wheelText.bytes },
         wheel_version: pythonWheelHeaderValue(
@@ -493,7 +494,8 @@ export const parsePythonWheel = async (
           repeated,
           missing,
         ),
-        generator: single("generator"),
+        generator: generators.length === 1 ? generators[0]! : null,
+        ...(generators.length > 1 ? { generators } : {}),
         root_is_purelib:
           purelib === "true" ? true : purelib === "false" ? false : null,
         build: single("build"),
