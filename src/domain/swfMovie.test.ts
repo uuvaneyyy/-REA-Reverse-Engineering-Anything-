@@ -1025,6 +1025,147 @@ it("distinguishes absent JPEG tables from malformed or repeated tables", () => {
     expectRaw("malformed", ...tags);
 });
 
+describe("DefineBits images that carry their own tables", () => {
+  const { jpeg, tables, scans } = splitJpeg();
+  const empty = swfTag(8, Buffer.alloc(0));
+  const own = sharedPhoto(jpeg);
+  const replaceTables = (marker: number, replacement: Buffer) => {
+    const signature = Buffer.of(0xff, marker);
+    const parts: Buffer[] = [];
+    let start = 0;
+    for (let at; (at = jpeg.indexOf(signature, start)) !== -1;) {
+      parts.push(jpeg.subarray(start, at), replacement);
+      start = at + 2 + jpeg.readUInt16BE(at + 2);
+    }
+    return sharedPhoto(Buffer.concat([...parts, jpeg.subarray(start)]));
+  };
+  const withoutTables = (marker: number) =>
+    replaceTables(marker, Buffer.alloc(0));
+  const emptyTables = (marker: number) =>
+    replaceTables(marker, Buffer.of(0xff, marker, 0, 2));
+
+  it.each([
+    ["an empty JPEGTables record", [empty]],
+    ["no JPEGTables record", []],
+  ])("saves the original JPEG with %s", (_, records) => {
+    const movie = swfMovie([...records, swfTag(6, own)]);
+    const entry = firstImage(movie);
+    expect(entry.bytes.equals(jpeg)).toBe(true);
+    expect(entry.metadata).toMatchObject({
+      tag_code: 6,
+      character_id: 17,
+      conversion: "embedded",
+      image_format: "jpeg",
+      width: 3,
+      height: 2,
+      normalized_payload_offset: movie.indexOf(jpeg),
+    });
+  });
+
+  it("does not add shared tables to a later JPEG tag", () => {
+    const entry = firstImage(swfMovie([swfTag(8, tables), swfTag(21, own)]));
+    expect(entry.metadata).toMatchObject({
+      tag_code: 21,
+      conversion: "embedded",
+    });
+    expect(entry.bytes.equals(jpeg)).toBe(true);
+  });
+
+  it("removes stray markers after the image's own tables", () => {
+    const at = jpeg.indexOf(Buffer.of(0xff, 0xc0));
+    const stray = Buffer.concat([
+      jpeg.subarray(0, at),
+      Buffer.from("ffd9ffd8", "hex"),
+      jpeg.subarray(at),
+    ]);
+    const movie = swfMovie([empty, swfTag(6, sharedPhoto(stray))]);
+    const entry = firstImage(movie);
+    expect(entry.bytes.equals(jpeg)).toBe(true);
+    expect(entry.metadata).toMatchObject({
+      conversion: "embedded",
+      normalized_removed_markers_offset: movie.indexOf(stray) + at,
+    });
+  });
+
+  const patched = (
+    ...changes: (readonly [offset: number, value: number])[]
+  ) => {
+    const image = Buffer.from(jpeg);
+    for (const [offset, value] of changes) image[offset] = value;
+    return image;
+  };
+  const markerAt = (marker: number, from = 0) =>
+    jpeg.indexOf(Buffer.of(0xff, marker), from);
+  const dqtId = markerAt(0xdb) + 4;
+  const dcId = markerAt(0xc4) + 4;
+  const acId = markerAt(0xc4, dcId) + 4;
+  const frameAt = markerAt(0xc0);
+  const frameTable = frameAt + 12;
+  const scanAt = markerAt(0xda);
+  const scanTables = scanAt + 6;
+
+  it.each([
+    [
+      "matching table numbers",
+      patched(
+        [dqtId, 1],
+        [frameTable, 1],
+        [dcId, 1],
+        [acId, 0x11],
+        [scanTables, 0x11],
+      ),
+    ],
+    [
+      "a progressive DC scan without its AC table",
+      patched([frameAt + 1, 0xc2], [acId, 0x11]),
+    ],
+    [
+      "a progressive AC scan without its DC table",
+      patched([frameAt + 1, 0xc2], [scanAt + 7, 1], [dcId, 1]),
+    ],
+  ])("saves the original JPEG with %s", (_, image) => {
+    const entry = firstImage(swfMovie([empty, swfTag(6, sharedPhoto(image))]));
+    expect(entry.metadata).toMatchObject({ conversion: "embedded" });
+    expect(entry.bytes.equals(image)).toBe(true);
+  });
+
+  it.each([
+    ["quantization table", patched([dqtId, 1])],
+    ["DC table", patched([dcId, 1])],
+    ["AC table", patched([acId, 0x11])],
+    ["frame component", patched([scanAt + 5, 9])],
+    ["DC table of a progressive scan", patched([frameAt + 1, 0xc2], [dcId, 1])],
+    [
+      "AC table of a progressive scan",
+      patched([frameAt + 1, 0xc2], [scanAt + 7, 1], [acId, 0x11]),
+    ],
+  ])("keeps the tag payload when a scan has no matching %s", (_, image) => {
+    const raw = sharedPhoto(image);
+    const entry = firstImage(swfMovie([empty, swfTag(6, raw)]));
+    expect(entry.metadata).toMatchObject({
+      conversion: "malformed",
+      image_format: null,
+    });
+    expect(entry.bytes.equals(raw)).toBe(true);
+  });
+
+  it.each([
+    ["no tables of its own", sharedPhoto(scans), [empty], "malformed"],
+    ["no quantization table", withoutTables(0xdb), [empty], "malformed"],
+    ["no Huffman table", withoutTables(0xc4), [empty], "malformed"],
+    ["no Huffman table", withoutTables(0xc4), [], "unsupported"],
+    ["an empty quantization table", emptyTables(0xdb), [empty], "malformed"],
+    ["an empty Huffman table", emptyTables(0xc4), [empty], "malformed"],
+    ["an empty Huffman table", emptyTables(0xc4), [], "unsupported"],
+    ["repeated empty tables", own, [empty, empty], "malformed"],
+    ["later shared tables", own, [empty, swfTag(8, tables)], "malformed"],
+  ])("keeps the tag payload with %s %#", (_, raw, records, conversion) => {
+    const entry = firstImage(swfMovie([...records, swfTag(6, raw)]));
+    expect(entry.metadata).toMatchObject({ conversion, image_format: null });
+    expect(entry.bytes.equals(raw)).toBe(true);
+  });
+});
+
 it.each([1, 2])(
   "checks every value of a shared %i-byte quantization table",
   (width) => {
