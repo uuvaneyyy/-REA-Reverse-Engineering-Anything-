@@ -209,6 +209,8 @@
 
 - Stop scanning retained Python wheel contents when an MCP summary is cancelled. Retrying returns the complete counts for the same Evidence. [#1065](https://github.com/morluto/rea/issues/1065).
 
+- Extract the payload of an MCUboot image that declares encryption but stores plaintext, as `imgtool sign --encrypt KEY --clear` writes it. REA called the payload encrypted and refused to extract it. [#25386](https://github.com/morluto/rea/pull/25386). Thanks @Plastic-time.
+
 - Report the file offset and command-local byte counts for incomplete Mach-O segment headers and section tables during Apple metadata selection.
 
 - Return an `invalid_request` error with the tool name, validation details and a recovery action when a served environment rejects MCP arguments. Replay answers and errors keep their target-content marker. [#18939](https://github.com/morluto/rea/issues/18939).
