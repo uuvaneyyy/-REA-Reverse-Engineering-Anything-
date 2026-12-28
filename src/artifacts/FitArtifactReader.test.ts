@@ -1237,6 +1237,117 @@ it("keeps mkimage's zero alignment padding between external images complete", as
   expect(snapshot.coverage).toMatchObject({ status: "complete" });
 });
 
+const blockAlignedFit = (
+  block: number,
+  {
+    images = 2,
+    totalsizeSlack = 0,
+    storeOffset = 0,
+    secondOffset = 0,
+    position,
+  }: {
+    images?: number;
+    totalsizeSlack?: number;
+    storeOffset?: number;
+    secondOffset?: number;
+    position?: number;
+  } = {},
+) => {
+  const upTo = (value: number) => Math.ceil(value / block) * block;
+  const names = ["first", "second"].slice(0, images);
+  const data = Buffer.from("ok", "latin1");
+  const offset = (index: number) =>
+    index * upTo(data.length) + (index === 1 ? secondOffset : 0);
+  const fdt = fitFixture({
+    images: names.map((name, index) => ({
+      name,
+      data: Buffer.alloc(0),
+      properties: {
+        ...(position === undefined
+          ? { "data-offset": cells(storeOffset + offset(index)) }
+          : { "data-position": cells(position + offset(index)) }),
+        "data-size": cells(data.length),
+      },
+    })),
+    mode: position === undefined ? "offset" : "position",
+  });
+  const totalsize = upTo(fdt.readUInt32BE(4)) + totalsizeSlack;
+  const store = position ?? totalsize + storeOffset;
+  const file = Buffer.alloc(store + offset(images - 1) + upTo(data.length));
+  fdt.copy(file);
+  names.forEach((_, index) => data.copy(file, store + offset(index)));
+  return {
+    file: withTotalsize(file, totalsize),
+    totalsize,
+    firstEnd: store + data.length,
+    lastEnd: store + offset(images - 1) + data.length,
+  };
+};
+
+it.each([
+  { block: 8 },
+  { block: 512 },
+  { block: 4096 },
+  { block: 512, position: 0x1100 },
+])(
+  "keeps zero padding from mkimage -B complete: %o",
+  async ({ block, ...options }) => {
+    const { file } = blockAlignedFit(block, options);
+    const snapshot = await scanCanonicalArtifactInventory(
+      await writeFit("block-aligned.itb", file),
+    );
+    expect(snapshot.coverage).toMatchObject({ status: "complete" });
+    expect(snapshot.limitations.join("\n")).not.toContain("not exposed");
+  },
+);
+
+const unexposedStarts = async (file: Buffer) => {
+  const { coverage, limitations } = await scanCanonicalArtifactInventory(
+    await writeFit("block-unaligned.itb", file),
+  );
+  expect(coverage).toMatchObject({ status: "unknown" });
+  return limitations
+    .flatMap((text) => {
+      const start = /starting at offset (\d+), were not exposed/u.exec(
+        text,
+      )?.[1];
+      return start === undefined ? [] : [Number(start)];
+    })
+    .sort((left, right) => left - right);
+};
+
+it.each([
+  ["a devicetree size off the block", { totalsizeSlack: 4 }],
+  ["a skipped block between images", { secondOffset: 512 }],
+  ["an image off the block", { secondOffset: 4 }],
+])("reports zero gaps of a FIT with %s", async (_, options) => {
+  const { file, firstEnd, lastEnd } = blockAlignedFit(512, options);
+  expect(await unexposedStarts(file)).toEqual([firstEnd, lastEnd]);
+});
+
+it("reports an empty block before the first image of a block-aligned FIT", async () => {
+  const { file, totalsize } = blockAlignedFit(512, { storeOffset: 512 });
+  expect(await unexposedStarts(file)).toEqual([totalsize]);
+});
+
+it("reports a block-sized zero tail after a single external image", async () => {
+  const { file, lastEnd } = blockAlignedFit(512, { images: 1 });
+  expect(await unexposedStarts(file)).toEqual([lastEnd]);
+});
+
+it("reports a changed or resized gap in a block-aligned FIT", async () => {
+  const { file, firstEnd, lastEnd } = blockAlignedFit(512);
+  const changed = Buffer.from(file);
+  changed[firstEnd + 100] = 1;
+  expect(await unexposedStarts(changed)).toEqual([firstEnd]);
+  for (const resized of [
+    file.subarray(0, -1),
+    Buffer.concat([file, Buffer.alloc(1)]),
+    Buffer.concat([file, Buffer.alloc(512)]),
+  ])
+    expect(await unexposedStarts(resized)).toEqual([lastEnd]);
+});
+
 it("reports non-zero bytes in the alignment padding between external images", async () => {
   const { file, padStart, padBytes } = alignedImagePair(0x5a);
   const snapshot = await scanCanonicalArtifactInventory(

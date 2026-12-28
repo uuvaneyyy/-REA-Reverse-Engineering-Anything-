@@ -160,9 +160,16 @@ when its length matches the final external image's default alignment. Four
 bytes is the default for all image types in older versions. Newer versions
 use eight bytes for `flat_dt` images.
 
+`mkimage -B` pads to a larger block instead. U-Boot images for Rockchip boards
+use 512 bytes, and some OpenWrt images use 4,096. The file does not store the
+block size. REA accepts this padding only when at least two distinct, non-empty
+external data ranges fit one power of two: `totalsize` is a multiple of it, and
+each later range starts at the first block boundary at or after the end of the
+previous one, counting blocks from the first range.
+
 `mkimage -E` from U-Boot 2020.07 through 2023.10 rounds `totalsize` up to the
-external-data alignment without clearing the added bytes. A few old bytes can
-remain there. REA cannot tell them from hidden data, so coverage is `unknown`
+external-data alignment without clearing the added bytes. Old bytes can remain
+there. REA cannot tell them from hidden data, so coverage is `unknown`
 for those files too. Later versions clear them.
 
 Unexplained bytes can also lie inside the FIT, between the devicetree, the
