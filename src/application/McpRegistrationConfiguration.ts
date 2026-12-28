@@ -24,6 +24,7 @@ import {
   admitClientConfigurationCandidate,
   clientConfigurationForWrite,
   mergeClientConfigurationDocuments,
+  readApplicableMimoCodeClaudeImport,
   readClientConfigurationFiles,
   readEffectiveClientRegistrationConfiguration,
   type ClientConfigurationFileError,
@@ -181,6 +182,46 @@ export const prepareRegistration = async (
   );
   if (!read.ok) return configurationLayerFailure(read.error);
   const layers = read.value;
+  let mimoImportEntry: Record<string, unknown> | undefined;
+  if (
+    client.id === "mimo-code" &&
+    client.setupClient !== undefined &&
+    !layers.some(
+      (source) =>
+        effectiveClientServer(source, PRODUCT_IDENTITY.mcpServerKey) !==
+        undefined,
+    )
+  ) {
+    const imported = await readApplicableMimoCodeClaudeImport(
+      client.setupClient,
+      client.scope === "project"
+        ? (client.projectConfiguration?.directory ?? client.projectRoot)
+        : process.cwd(),
+      platform,
+    );
+    if (!imported.ok) {
+      throwCleanupFailure(imported.error);
+      return err(
+        new ConfigurationError(
+          `${imported.error.detail} No settings were written.`,
+        ),
+      );
+    }
+    if (imported.value !== undefined) {
+      if (
+        clientRegistrationOwnership(
+          imported.value.entry,
+          client.setupClient,
+        ) !== "owned"
+      )
+        return err(
+          new ConfigurationError(
+            `MiMo Code imports the "${PRODUCT_IDENTITY.mcpServerKey}" registration from Claude Code settings in ${imported.value.path}, and that registration is not REA-owned, so registration did not shadow it with a native entry. Rename or remove that registration in ${imported.value.path}, then rerun. No settings were written.`,
+          ),
+        );
+      mimoImportEntry = imported.value.entry;
+    }
+  }
   const writeDocument = clientConfigurationForWrite(target.value, layers);
   if (!writeDocument.ok) return writeDocument;
   const parsed = writeDocument.value;
@@ -195,23 +236,28 @@ export const prepareRegistration = async (
     layers.slice(0, targetIndex),
     platform,
   );
-  const desired = replaceClientRegistrationLauncher(
+  const replaced = replaceClientRegistrationLauncher(
     { dialect: parsed.dialect, profile: client.registrationProfile },
     [launcher.command, ...launcher.args],
     parsed.dialect === "copilot_cli_project" &&
       !Object.hasOwn(parsed.servers, name)
       ? previous?.value
       : clientServerForEdit(parsed, name),
-    inherited === undefined
+    (inherited === undefined
       ? undefined
-      : effectiveClientServer(inherited, PRODUCT_IDENTITY.mcpServerKey),
+      : effectiveClientServer(inherited, PRODUCT_IDENTITY.mcpServerKey)) ??
+      mimoImportEntry,
   );
-  if (!desired.ok) return desired;
+  if (!replaced.ok) return replaced;
+  const desiredValue =
+    mimoImportEntry === undefined
+      ? replaced.value
+      : { ...mimoImportEntry, ...replaced.value };
   if (client.setupClient !== undefined) {
     const policy = await readClientPolicyBlock(
       client.setupClient,
       parsed,
-      desired.value,
+      desiredValue,
       undefined,
       launcherEnvironment,
       platform,
@@ -226,7 +272,7 @@ export const prepareRegistration = async (
     parsed,
     {
       ...parsed.servers,
-      [PRODUCT_IDENTITY.mcpServerKey]: desired.value,
+      [PRODUCT_IDENTITY.mcpServerKey]: desiredValue,
     },
     platform,
     PRODUCT_IDENTITY.mcpServerKey,

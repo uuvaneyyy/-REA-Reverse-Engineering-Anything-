@@ -12,6 +12,7 @@ import {
   clientConfigurationForWrite,
   clientWriteDialect,
   effectiveClientConfiguration,
+  readApplicableMimoCodeClaudeImport,
   readConfigurationText,
   type ClientConfigurationSource,
   type ClientConfigurationFileError,
@@ -95,6 +96,10 @@ import {
   type SetupClient,
 } from "./SupportedClients.js";
 import { planClientDeadlines } from "./ClientDeadlines.js";
+import {
+  mimoCodeClaudeImportDocument,
+  type MimoCodeClaudeImport,
+} from "./MimoCodeClaudeImport.js";
 import type { McpToolTimeoutInputs } from "../config/mcpStartupPolicy.js";
 import { errorMessage } from "../kernel/errorMessage.js";
 import { isRecord } from "../kernel/isRecord.js";
@@ -192,6 +197,57 @@ const configurationRemediation = (error: ConfigurationError): string =>
     ? error.message
     : `${error.message}: ${error.settings.map(({ setting, constraint }) => `${setting}: ${constraint}`).join("; ")}`;
 
+const mimoCodeImportForSetup = async (
+  client: SetupClient,
+  sources: readonly ClientConfigurationSource[],
+  platform: NodeJS.Platform,
+  resources?: ArtifactResourceScope,
+): Promise<Result<MimoCodeClaudeImport | undefined, string>> => {
+  if (
+    client.format !== "mimo_code" ||
+    sources.some(
+      (source) =>
+        effectiveClientServer(source, PRODUCT_IDENTITY.mcpServerKey) !==
+        undefined,
+    )
+  )
+    return ok(undefined);
+  const imported = await readApplicableMimoCodeClaudeImport(
+    client,
+    process.cwd(),
+    platform,
+    resources,
+  );
+  if (!imported.ok) {
+    throwCleanupFailure(imported.error, resources);
+    return err(imported.error.detail);
+  }
+  if (
+    imported.value !== undefined &&
+    clientRegistrationOwnership(imported.value.entry, client) !== "owned"
+  )
+    return err(
+      `MiMo Code imports the "${PRODUCT_IDENTITY.mcpServerKey}" registration from Claude Code settings in ${imported.value.path}, and that registration is not REA-owned, so setup did not shadow it with a native entry. Rename or remove that registration in ${imported.value.path}, then rerun setup.`,
+    );
+  return ok(imported.value);
+};
+
+const withMimoCodeImport = (
+  parsed: ClientConfigurationDocument | undefined,
+  imported: MimoCodeClaudeImport | undefined,
+): ClientConfigurationDocument | undefined =>
+  imported === undefined
+    ? parsed
+    : parsed === undefined
+      ? mimoCodeClaudeImportDocument(imported)
+      : {
+          ...parsed,
+          servers: {
+            [PRODUCT_IDENTITY.mcpServerKey]: imported.entry,
+            ...parsed.servers,
+          },
+        };
+
 const configureClientDocument = async (
   {
     client,
@@ -277,11 +333,23 @@ const configureClientDocument = async (
       reason: "registration_ownership",
       detail: ownershipBlocker,
     };
+  const mimoImport = await mimoCodeImportForSetup(
+    client,
+    files.value,
+    platform,
+  );
+  if (!mimoImport.ok)
+    return {
+      status: "failed",
+      reason: "registration_ownership",
+      detail: mimoImport.error,
+    };
+  const inherited = withMimoCodeImport(parsed, mimoImport.value);
   const policyEntry = await clientConfigurationDesired(
     client,
     environment,
     command,
-    parsed,
+    inherited,
     files.value,
     platform,
     launcherEnvironment,
@@ -319,8 +387,11 @@ const configureClientDocument = async (
     environment,
     command,
     {
-      ...parsed,
-      servers: { ...fallback.value.servers, ...parsed.servers },
+      ...(inherited ?? parsed),
+      servers: {
+        ...fallback.value.servers,
+        ...(inherited ?? parsed).servers,
+      },
     },
     files.value,
     platform,
@@ -645,11 +716,17 @@ const readClientRefresh = async (
       detail: configurationRemediation(writeDocument.error),
     });
   const parsed = writeDocument?.value;
+  const mimoImport = await mimoCodeImportForSetup(
+    client,
+    files.value,
+    platform,
+    resources,
+  );
   const desiredResult = await clientConfigurationDesired(
     client,
     providerEnvironment,
     command,
-    parsed,
+    mimoImport.ok ? withMimoCodeImport(parsed, mimoImport.value) : parsed,
     files.value,
     platform,
     launcherEnvironment,
@@ -664,6 +741,7 @@ const readClientRefresh = async (
   const desired = desiredResult.value;
   const refresh = { original, parsed, desired, sources: files.value };
   const target =
+    (mimoImport.ok ? undefined : mimoImport.error) ??
     dshEditabilityBlocker(client, files.value) ??
     writeTargetOwnershipBlocker(
       client,
@@ -952,11 +1030,17 @@ const inspectClientDocument = async (
       platform,
     );
     if (ownershipBlocker !== undefined) return err(ownershipBlocker);
+    const mimoImport = await mimoCodeImportForSetup(
+      client,
+      files.value,
+      platform,
+    );
+    if (!mimoImport.ok) return err(mimoImport.error);
     const desired = await clientConfigurationDesired(
       client,
       providerEnvironment,
       command,
-      parsed,
+      withMimoCodeImport(parsed, mimoImport.value),
       files.value,
       platform,
       launcherEnvironment,
