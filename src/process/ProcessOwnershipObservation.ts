@@ -842,13 +842,16 @@ export const settleExitingProcessIdentities = async (
   return identities;
 };
 
+export const isProcfsPlatform = (platform: NodeJS.Platform): boolean =>
+  platform === "linux" || platform === "android";
+
 export const settleVanishedTokenFacts = async (
   facts: readonly ProcessOwnershipFact[],
   host: ProcessOwnershipHost,
   budget: ProcessExitSettlementBudget,
   signal?: AbortSignal,
 ): Promise<readonly ProcessOwnershipFact[]> => {
-  if ((host.platform ?? HOST_PLATFORM.platform) !== "linux") return facts;
+  if (!isProcfsPlatform(host.platform ?? HOST_PLATFORM.platform)) return facts;
   let pending = facts
     .filter(
       ({ token, identityAfter }) =>
@@ -961,7 +964,7 @@ export const readProcessOwnershipFacts = async (
     credentialPids,
   );
   let finalObservedAfter = observedAfter;
-  if ((host.platform ?? HOST_PLATFORM.platform) === "linux") {
+  if (isProcfsPlatform(host.platform ?? HOST_PLATFORM.platform)) {
     const disappearing = processes.filter(({ pid }) => {
       const token = tokens.get(pid);
       return (
@@ -1250,7 +1253,7 @@ export const createSystemProcessOwnershipHost = (
     ProcessOwnershipHost["processIdentities"]
   > = async (processes, signal, credentialPids) => {
     if (processes.length === 0) return new Map();
-    if (platform === "linux") {
+    if (isProcfsPlatform(platform)) {
       const callerUserNamespace =
         credentialPids !== undefined && credentialPids.size > 0
           ? readlink("/proc/self/ns/user").catch(() => undefined)
@@ -1574,7 +1577,7 @@ export const createSystemProcessOwnershipHost = (
           ? Reflect.get(cause, "code")
           : undefined);
       const systemCode = typeof rawCode === "string" ? rawCode : undefined;
-      if (platform === "linux")
+      if (isProcfsPlatform(platform))
         throw new LinuxOwnedProcessPrerequisiteError(cause, {
           missing: systemCode === "ENOENT",
           systemCode,
@@ -1594,7 +1597,7 @@ export const createSystemProcessOwnershipHost = (
   const captureBaseline = async (
     signal?: AbortSignal,
   ): Promise<ProcessOwnershipBaseline> => {
-    if (platform !== "linux" && darwinTokens === undefined) return [];
+    if (!isProcfsPlatform(platform) && darwinTokens === undefined) return [];
     assertProcessOwnershipInspectionActive(signal);
     const prepared = await host.prepare(signal, "launch");
     assertProcessOwnershipInspectionActive(signal);
@@ -1643,7 +1646,7 @@ export const createSystemProcessOwnershipHost = (
       if (purpose === "discovery")
         await darwinTokens?.checkPrerequisites(signal);
       else await darwinTokens?.prepare(signal);
-      if (platform !== "linux") return undefined;
+      if (!isProcfsPlatform(platform)) return undefined;
       const processes = await safeListProcesses(signal);
       if (!processes.some(({ pid }) => pid === process.pid))
         throw new LinuxOwnedProcessPrerequisiteError(
@@ -1654,7 +1657,7 @@ export const createSystemProcessOwnershipHost = (
     listProcesses,
     async environment(pid, signal) {
       assertProcessOwnershipInspectionActive(signal);
-      if (platform === "linux")
+      if (isProcfsPlatform(platform))
         return parseProcessEnvironment(
           await readProcessInspectionFile(`/proc/${pid}/environ`, signal),
         );
@@ -1718,7 +1721,7 @@ export const createSystemProcessOwnershipHost = (
         );
       }
     },
-    ...(platform !== "linux" && darwinTokens === undefined
+    ...(!isProcfsPlatform(platform) && darwinTokens === undefined
       ? {}
       : {
           processIdentities,
