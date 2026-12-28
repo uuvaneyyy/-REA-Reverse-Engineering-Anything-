@@ -177,7 +177,10 @@ row reports presence and observed size with `hashed: false` and `sha256` and
 `findings` records missing blobs, digest mismatches, size mismatches,
 unreferenced blobs, unknown media types, unsupported digest algorithms, symlink
 blobs, nested-index depth exceeded, malformed nested JSON, and blob oversize.
-Those conditions do not crash the inventory.
+Those conditions do not crash the inventory. BuildKit stores
+attestations, such as build provenance or an SBOM, as layers of type
+`application/vnd.in-toto+json`. REA lists and hashes these layers but does
+not read their statements.
 
 For a referenced blob with `present: false`, check `kind` before concluding
 the file is missing. REA skips symbolic links even when they point inside
