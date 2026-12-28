@@ -10,6 +10,37 @@ export const espFlashAddressSchema = z.string().regex(/^0x[0-9a-fA-F]{1,8}$/u, {
 export const parseEspFlashAddress = (text: string): number =>
   Number.parseInt(text.slice(2), 16);
 
+export const validateEspFlashSelection = (
+  value: {
+    readonly format?: TargetFormatHint | undefined;
+    readonly flash_offset?: string | undefined;
+    readonly partition_table_offset?: string | undefined;
+  },
+  context: z.RefinementCtx,
+): void => {
+  const flash = espFlashSelectionError({
+    format: value.format,
+    flashOffset:
+      value.flash_offset === undefined
+        ? undefined
+        : parseEspFlashAddress(value.flash_offset),
+    partitionTableOffset:
+      value.partition_table_offset === undefined
+        ? undefined
+        : parseEspFlashAddress(value.partition_table_offset),
+  });
+  if (flash !== undefined)
+    context.addIssue({
+      code: "custom",
+      path: [
+        value.partition_table_offset === undefined
+          ? "flash_offset"
+          : "partition_table_offset",
+      ],
+      message: flash,
+    });
+};
+
 export const espFlashSelectionError = (input: {
   readonly format?: TargetFormatHint | undefined;
   readonly flashOffset?: number | undefined;
