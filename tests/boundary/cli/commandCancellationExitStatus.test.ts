@@ -1,7 +1,10 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createCommandCli } from "../../support/cli/commandCli.js";
 import { registerCliCommand } from "../../../src/cli/commandRegistry.js";
-import { withCommandCancellation } from "../../../src/cli/commandCancellation.js";
+import {
+  type CommandCancellationHost,
+  withCommandCancellation,
+} from "../../../src/cli/commandCancellation.js";
 import { cancelledBy } from "../../../src/domain/analysisErrorCore.js";
 import { err } from "../../../src/domain/result.js";
 import { CliOutcome, cliOutcomeFromResult } from "../../../src/cliLogging.js";
@@ -93,5 +96,58 @@ it.each(
         format === "different" ? "unrelated command failure" : signal,
       );
     expect(result.code).toBe(expected);
+  },
+);
+
+it.each(
+  (
+    [
+      ["win32", "SIGINT", 130],
+      ["win32", "SIGTERM", 143],
+      ["win32", "SIGBREAK", 149],
+      ["linux", "SIGINT", 130],
+      ["linux", "SIGTERM", 143],
+      ["linux", "SIGBREAK", undefined],
+    ] as const
+  ).map(([platform, signal, exitCode]) => ({
+    platform,
+    signal,
+    exitCode,
+  })),
+)(
+  "registers and removes the $signal listener on $platform with status $exitCode",
+  async ({ platform, signal, exitCode }) => {
+    const listeners = new Map<string, Set<() => void>>();
+    const host: CommandCancellationHost = {
+      on: vi.fn((event, listener) => {
+        const set = listeners.get(event) ?? new Set();
+        set.add(listener);
+        listeners.set(event, set);
+      }),
+      off: vi.fn((event, listener) => {
+        listeners.get(event)?.delete(listener);
+      }),
+    };
+
+    const run = withCommandCancellation(
+      async (abort) => {
+        expect(listeners.get(signal)?.size ?? 0).toBe(
+          signal === "SIGBREAK" && platform !== "win32" ? 0 : 1,
+        );
+        listeners.get(signal)?.values().next().value?.();
+        listeners.get(signal)?.values().next().value?.();
+        expect(abort.aborted).toBe(
+          signal !== "SIGBREAK" || platform === "win32",
+        );
+        return { value: "cancelled" };
+      },
+      host,
+      { platform, architecture: "x64" },
+    );
+
+    const outcome = await run;
+    expect(host.exitCode).toBe(exitCode);
+    expect(listeners.get(signal)?.size ?? 0).toBe(0);
+    expect(outcome).toEqual({ value: "cancelled" });
   },
 );

@@ -2,12 +2,14 @@ import {
   AnalysisCancelledError,
   CallerAbort,
 } from "../domain/analysisErrorCore.js";
+import { HOST_PLATFORM, type HostPlatform } from "../platform/HostPlatform.js";
 
-type CommandCancellationExitStatus = 130 | 143;
+type CommandCancellationExitStatus = 130 | 143 | 149;
+type CommandCancellationSignal = "SIGINT" | "SIGTERM" | "SIGBREAK";
 
 export interface CommandCancellationHost {
-  on(signal: "SIGINT" | "SIGTERM", listener: () => void): unknown;
-  off(signal: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+  on(signal: CommandCancellationSignal, listener: () => void): unknown;
+  off(signal: CommandCancellationSignal, listener: () => void): unknown;
   exitCode?: number | string | null | undefined;
 }
 
@@ -17,9 +19,13 @@ export class CommandCancellationScope {
   #finished = false;
   #closed = false;
 
-  constructor(private readonly host: CommandCancellationHost = process) {
+  constructor(
+    private readonly host: CommandCancellationHost = process,
+    private readonly platform: HostPlatform = HOST_PLATFORM,
+  ) {
     host.on("SIGINT", this.#interrupt);
     host.on("SIGTERM", this.#terminate);
+    if (this.platform.platform === "win32") host.on("SIGBREAK", this.#break);
   }
 
   get signal(): AbortSignal {
@@ -32,13 +38,16 @@ export class CommandCancellationScope {
 
   readonly #interrupt = () => this.#abort("SIGINT", 130);
   readonly #terminate = () => this.#abort("SIGTERM", 143);
+  readonly #break = () => this.#abort("SIGBREAK", 149);
 
   #abort(
-    signal: "SIGINT" | "SIGTERM",
+    signal: CommandCancellationSignal,
     status: CommandCancellationExitStatus,
   ): void {
     this.#exitStatus ??= status;
-    this.#controller.abort(CallerAbort.forProcessSignal(signal));
+    this.#controller.abort(
+      CallerAbort.forProcessSignal(signal === "SIGBREAK" ? "SIGTERM" : signal),
+    );
     if (this.#finished) this.finish();
   }
 
@@ -52,6 +61,8 @@ export class CommandCancellationScope {
     this.#closed = true;
     this.host.off("SIGINT", this.#interrupt);
     this.host.off("SIGTERM", this.#terminate);
+    if (this.platform.platform === "win32")
+      this.host.off("SIGBREAK", this.#break);
     this.finish();
   }
 }
@@ -71,8 +82,9 @@ export const commandCancellationStatus = (
 export const withCommandCancellation = async <Value>(
   operation: (signal: AbortSignal) => Promise<Value>,
   host: CommandCancellationHost = process,
+  platform: HostPlatform = HOST_PLATFORM,
 ): Promise<Value> => {
-  const scope = new CommandCancellationScope(host);
+  const scope = new CommandCancellationScope(host, platform);
   try {
     const value = await operation(scope.signal);
     if (
