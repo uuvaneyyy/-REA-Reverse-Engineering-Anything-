@@ -1,6 +1,221 @@
 import { describe, expect, it } from "vitest";
 
-import { passing, pointerOf, xml, xmlDraft } from "./appTaskDraft.fixture.js";
+import {
+  draftFile,
+  jsonStateArchive,
+  passing,
+  pointerOf,
+  xml,
+  xmlDraft,
+} from "./appTaskDraft.fixture.js";
+
+describe("counts across independently edited lists", () => {
+  it("checks a cleared list inside a ZIP even when ten fields change", () => {
+    const file = "Documents/notes.zip";
+    const archive = (value: string, inbox: string[]) =>
+      jsonStateArchive({
+        ...Object.fromEntries(
+          Array.from({ length: 10 }, (_, i) => [`field${String(i)}`, value]),
+        ),
+        inbox,
+      });
+    const after = archive("new", []);
+    const { suggested, guards } = draftFile(
+      file,
+      "zip",
+      archive("old", ["a"]),
+      after,
+    );
+    const accepts = (view: typeof after) =>
+      passing(file, view, [...suggested, ...guards], "zip").every(Boolean);
+    expect(accepts(after)).toBe(true);
+    expect(accepts(archive("new", ["a"]))).toBe(false);
+    expect(accepts(archive("old", []))).toBe(false);
+    expect(suggested).toHaveLength(10);
+  });
+
+  it("keeps the count of a cleared list when another list grows", () => {
+    const file = "Documents/notes.json";
+    const fields = (value: string) =>
+      Object.fromEntries(
+        Array.from({ length: 8 }, (_, i) => [`field${String(i)}`, value]),
+      );
+    const before = { ...fields("old"), inbox: ["a"], saved: ["b"] };
+    const after = { ...fields("new"), inbox: [], saved: ["b", "a"] };
+    const { suggested, guards } = draftFile(file, "json", before, after);
+    const accepts = (view: typeof before) =>
+      passing(file, view, [...suggested, ...guards], "json").every(Boolean);
+    expect(accepts(after)).toBe(true);
+    expect(accepts({ ...after, inbox: before.inbox })).toBe(false);
+    expect(accepts({ ...after, saved: ["b", "a", "extra"] })).toBe(false);
+    expect(suggested).toHaveLength(10);
+  });
+
+  it.each(["json", "zip", "xml"] as const)(
+    "checks a growing %s list alongside a change of kinds in another list",
+    (format) => {
+      const file = `Documents/board.${format}`;
+      const board = (types: string[], links: number) => {
+        const cards = types.map((type, i) => ({ id: type + String(i), type }));
+        const saved = Array.from({ length: links }, () => ({ type: "link" }));
+        if (format === "json") return { cards, saved };
+        if (format === "zip") return jsonStateArchive({ cards, saved });
+        return xml(
+          `<board><cards>${cards.map(({ id, type }) => `<item id="${id}" type="${type}"/>`).join("")}</cards><saved>${'<item type="link"/>'.repeat(links)}</saved></board>`,
+        );
+      };
+      const before = ["note", "note", "task", "task"];
+      const after = ["note", "note", "note", "task"];
+      const { suggested, guards } = draftFile(
+        file,
+        format,
+        board(before, 1),
+        board(after, 3),
+      );
+      const accepts = (types: string[], links: number) =>
+        passing(
+          file,
+          board(types, links),
+          [...suggested, ...guards],
+          format,
+        ).every(Boolean);
+      expect(accepts(after, 3)).toBe(true);
+      expect(accepts(after, 1)).toBe(false);
+      expect(accepts(before, 3)).toBe(false);
+    },
+  );
+
+  it("keeps a changed total when two kinds share a slot, but both kinds when they fit", () => {
+    const file = "Documents/board.json";
+    const note = { type: "note" };
+    const task = { type: "task" };
+    const before = { cards: [note, note, task, task], saved: [] };
+    const cards = [...before.cards, note, task];
+    const replay = (saved: string[]) => {
+      const { suggested, guards } = draftFile(file, "json", before, {
+        cards,
+        saved,
+      });
+      return (items: typeof cards) =>
+        passing(
+          file,
+          { cards: items, saved },
+          [...suggested, ...guards],
+          "json",
+        ).every(Boolean);
+    };
+    const both = replay(["one", "two"]);
+    expect(both(cards)).toBe(true);
+    expect(both([...before.cards, note])).toBe(false);
+    expect(both([...before.cards, task])).toBe(false);
+    const alone = replay(["one"]);
+    expect(alone(cards)).toBe(true);
+    expect(alone([...before.cards, note, note])).toBe(false);
+    expect(alone([...before.cards, task, task])).toBe(false);
+  });
+});
+
+describe("bulk edits beyond the draft's suggestion limit", () => {
+  const board = (format: "json" | "zip" | "xml", types: string[]) => {
+    const cards = types.map((type, i) => ({ id: `card-${String(i)}`, type }));
+    if (format === "zip") return jsonStateArchive(cards);
+    if (format === "json") return cards;
+    return xml(
+      `<board>${cards.map(({ id, type }) => `<card id="${id}" type="${type}"/>`).join("")}</board>`,
+    );
+  };
+
+  it.each(["json", "zip", "xml"] as const)(
+    "checks %s imports and removals beyond the listed paths",
+    (format) => {
+      const file = `Documents/board.${format}`;
+      const tasks = Array.from({ length: 20 }, () => "task");
+      const notes = Array.from({ length: 101 }, () => "note");
+      const seed = board(format, ["note"]);
+      const imported = board(format, [...notes, ...tasks]);
+      for (const [before, after, wrong] of [
+        [seed, imported, board(format, notes)],
+        [imported, seed, board(format, ["note", ...tasks])],
+      ] as const) {
+        const { suggested, guards } = draftFile(file, format, before, after);
+        const accepts = (view: typeof after) =>
+          passing(file, view, [...suggested, ...guards], format).every(Boolean);
+        expect(accepts(after)).toBe(true);
+        expect(accepts(wrong)).toBe(false);
+        expect(suggested.length).toBeLessThanOrEqual(10);
+      }
+    },
+  );
+
+  it.each(["json", "zip", "xml"] as const)(
+    "keeps a %s total when an import spans more kinds than count slots",
+    (format) => {
+      const file = `Documents/board.${format}`;
+      const cards = (length: number) =>
+        board(
+          format,
+          Array.from({ length }, (_, i) => ["note", "task", "link"][i % 3]!),
+        );
+      const { suggested, guards } = draftFile(
+        file,
+        format,
+        cards(1),
+        cards(16),
+      );
+      const accepts = (n: number) =>
+        passing(file, cards(n), [...suggested, ...guards], format).every(
+          Boolean,
+        );
+      expect(accepts(16)).toBe(true);
+      expect(accepts(15)).toBe(false);
+      expect(accepts(17)).toBe(false);
+      expect(suggested.length).toBeLessThanOrEqual(10);
+    },
+  );
+
+  it.each([
+    ["json", 1, 16, 15],
+    ["json", 16, 1, 0],
+    ["zip", 1, 16, 15],
+    ["zip", 16, 1, 0],
+    ["xml", 1, 16, 15],
+    ["xml", 16, 1, 0],
+  ] as const)(
+    "checks a %s list edited from %i to %i notes against a replay with %i",
+    (format, seed, end, wrong) => {
+      const file = `Documents/notes.${format}`;
+      const notes = (length: number) => {
+        const records = Array.from({ length }, (_, i) => ({
+          id: `note-${String(i)}`,
+          title: `Note ${String(i)}`,
+        }));
+        if (format === "zip") return jsonStateArchive({ notes: records });
+        return format === "json"
+          ? { notes: records }
+          : xml(
+              `<notes>${records.map(({ id, title }) => `<note id="${id}" title="${title}"/>`).join("")}</notes>`,
+            );
+      };
+      const { suggested, guards } = draftFile(
+        file,
+        format,
+        notes(seed),
+        notes(end),
+      );
+      const accepts = (n: number) =>
+        passing(file, notes(n), [...suggested, ...guards], format).every(
+          Boolean,
+        );
+      expect(accepts(end)).toBe(true);
+      expect(accepts(seed)).toBe(false);
+      expect(accepts(wrong)).toBe(false);
+      expect(suggested).toHaveLength(10);
+      expect(suggested).toContainEqual(
+        expect.objectContaining({ kind: "member_count", equals: end }),
+      );
+    },
+  );
+});
 
 const flowchart = (
   checked: { text: string; corner: string; width: string },

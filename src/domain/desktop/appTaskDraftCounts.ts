@@ -1,3 +1,5 @@
+import { groupByNonNullKey } from "../appendToMapList.js";
+import { boundedList } from "../boundedList.js";
 import type { JsonValue } from "../jsonValue.js";
 import type { DesktopTaskCheckInput } from "./appTask.js";
 import type { DesktopStateDifference } from "./stateChanges.js";
@@ -9,6 +11,82 @@ type Suggestion = DesktopTaskCheckInput;
 
 const MAX_COUNTS = 2;
 const MAX_COUNT_GUARDS = 1;
+
+export const withMemberCounts = (
+  details: readonly Suggestion[],
+  counts: readonly Suggestion[],
+  limit: number,
+): Suggestion[] => {
+  const checks = [...details, ...counts];
+  if (checks.length <= limit) return checks;
+  const isTotal = (check: Suggestion) =>
+    check.kind === "member_count" && check.equals !== undefined;
+  const totals = checks.filter(isTotal);
+  const others = checks.filter((check) => !isTotal(check));
+  return [
+    ...boundedList(others, limit - totals.length).items,
+    ...boundedList(totals, limit).items,
+  ];
+};
+
+export const changedMemberCounts = <
+  T extends {
+    readonly list: string;
+    readonly tag?: string;
+    readonly kind?: unknown;
+  },
+>(
+  candidates: Iterable<T>,
+  unfiltered: (item: T) => T,
+  check: (item: T) => { check: Suggestion; delta: number } | undefined,
+): Suggestion[] => {
+  const ordered = [...candidates].toSorted(
+    (left, right) => depth(left) - depth(right),
+  );
+  const groups = groupByNonNullKey(ordered, ({ list, tag }) =>
+    JSON.stringify([list, tag]),
+  );
+  const eligible: {
+    needsTotal: boolean;
+    matching: Suggestion[];
+    total: Suggestion | undefined;
+  }[] = [];
+  for (const group of groups.values()) {
+    const matching: Suggestion[] = [];
+    let delta = 0;
+    for (const item of group) {
+      if (item.kind === undefined) continue;
+      const specific = check(item);
+      if (specific === undefined) continue;
+      matching.push(specific.check);
+      delta += specific.delta;
+      if (matching.length + eligible.length === MAX_COUNTS) break;
+    }
+    const total =
+      group.length > 1 || group[0]!.kind === undefined || matching.length > 0
+        ? check(unfiltered(group[0]!))
+        : undefined;
+    if (total === undefined && matching.length === 0) continue;
+    eligible.push({
+      needsTotal: matching.length < group.length || delta !== total?.delta,
+      matching,
+      total: total?.check,
+    });
+    if (eligible.length === MAX_COUNTS) break;
+  }
+  const checks: Suggestion[] = [];
+  for (const [index, { needsTotal, matching, total }] of eligible.entries()) {
+    const reserved = eligible.length - index - 1;
+    const limit = MAX_COUNTS - reserved;
+    if (
+      total !== undefined &&
+      (needsTotal || checks.length + matching.length > limit)
+    )
+      checks.push(total);
+    checks.push(...boundedList(matching, limit - checks.length).items);
+  }
+  return checks;
+};
 
 const KIND_KEY = /^(?:[^:]*:)?(?:type|kind|shape)$/iu;
 
@@ -164,7 +242,7 @@ const countAt = (
   };
 };
 
-const depth = ({ list }: Counted) => list.split("/").length;
+const depth = ({ list }: { readonly list: string }) => list.split("/").length;
 
 type EditedCount = Counted & { readonly seed: number; readonly end: number };
 
@@ -226,17 +304,17 @@ export const draftCounts = (
   };
   for (const pointer of change.added) note(pointer, ends.final);
   for (const pointer of change.removed) note(pointer, ends.baseline);
-  const checks = [...changed.values()]
-    .toSorted((left, right) => depth(left) - depth(right))
-    .flatMap((counted) => {
+  const checks = changedMemberCounts(
+    changed.values(),
+    ({ list, tag }) => ({ list, tag }),
+    (counted) => {
       const seed = memberCount(countsFor(cache, ends.baseline), counted);
       const end = memberCount(countsFor(cache, ends.final), counted);
-      return seed !== end && Math.max(seed, end) > 1
-        ? (countAt(context, counted, end) ?? [])
-        : [];
-    })
-    // generation-cap: suggested count checks
-    .slice(0, MAX_COUNTS);
+      if (seed === end || Math.max(seed, end) <= 1) return undefined;
+      const check = countAt(context, counted, end);
+      return check && { check, delta: end - seed };
+    },
+  );
   const changedTags = new Set(
     [...changed.values()].map(({ list, tag }) => `${list}\u0000${tag}`),
   );
