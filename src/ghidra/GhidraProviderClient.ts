@@ -13,6 +13,7 @@ import {
 } from "./GhidraLiteralSearch.js";
 import { ghidraCheckpointSelectionSchema } from "./GhidraCheckpoint.js";
 import { DEFAULT_GHIDRA_CANCEL_GRACE } from "../config/ghidraCancelGrace.js";
+import { ghidraGameBoyLimitations } from "./GhidraGameBoyProfile.js";
 import { ghidraProjectHistoryEvidence } from "./GhidraProjectHistory.js";
 import type { Evidence, EvidenceLocation } from "../domain/evidence.js";
 import { ghidraProjectCommitmentSchema } from "./GhidraProjectSnapshot.js";
@@ -731,6 +732,9 @@ export const createGhidraProviderClient = (input: {
       ? target.universalSlice
       : undefined;
   const targetLimitations = [
+    ...(target.format === "gameboy-rom"
+      ? ghidraGameBoyLimitations(target)
+      : []),
     ...(universalSlice === undefined
       ? []
       : [
@@ -916,16 +920,18 @@ export const createGhidraProviderClient = (input: {
                 : {}),
             },
           }),
-      ...(target.format === "gamecube-dol"
-        ? {
-            gamecubeDol: {
-              ...ghidraDolLanguage(importLanguage),
-              sectionFile: ghidraDolSectionFile(target.dol),
-            },
-          }
-        : importLanguage === undefined
-          ? {}
-          : { languageOverride: importLanguage }),
+      ...(target.format === "gameboy-rom"
+        ? { gameBoy: { romBanks: target.gameBoy.romBanks } }
+        : target.format === "gamecube-dol"
+          ? {
+              gamecubeDol: {
+                ...ghidraDolLanguage(importLanguage),
+                sectionFile: ghidraDolSectionFile(target.dol),
+              },
+            }
+          : importLanguage === undefined
+            ? {}
+            : { languageOverride: importLanguage }),
       ...(config.ghidraDisabledAnalyzers === undefined
         ? {}
         : { disabledAnalyzers: config.ghidraDisabledAnalyzers }),
