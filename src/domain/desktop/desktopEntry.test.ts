@@ -383,6 +383,15 @@ describe("unwrapDesktopCommand", () => {
     [["--", "org.example.Notes/x86_64/stable"]],
     [["--", "app/org.example.Notes/x86_64/stable", "--new"]],
     [["--user", "app/org.example.Notes//beta"]],
+    [["--allow-if", "has-wayland", "org.example.Notes"]],
+    [["--device-if", "has-usb-device", "org.example.Notes"]],
+    [["--share-if", "has-wayland", "org.example.Notes"]],
+    [["--app-fd", "9", "org.example.Notes"]],
+    [["--usr-fd", "9", "org.example.Notes"]],
+    [["--bind-fd", "9", "org.example.Notes"]],
+    [["--ro-bind-fd", "9", "org.example.Notes"]],
+    [["--socket-if", "has-wayland", "org.example.Notes"]],
+    [["--a11y-own-name", "org.a11y.Bus", "org.example.Notes"]],
   ])(
     "reads the flatpak application id after option values: %j",
     (arguments_) => {
